@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TfNSW Operations Console</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+    
+    <script>
+        // Tailwind configuration
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'tfnsw-blue': '#006a8e',
+                        'tfnsw-yellow': '#ffc300',
+                        'tfnsw-gray': '#f4f4f4',
+                        'success-green': '#10b981',
+                        'danger-red': '#ef4444',
+                        'info-blue': '#3b82f6',
+                        'accent-orange': '#f97316',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #f4f4f4;
+        }
+        .card {
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08);
+            border-radius: 12px;
+        }
+    </style>
+    <!-- Removed sql.js dependency -->
+</head>
+<body class="min-h-screen">
+
+    <div id="app" class="max-w-6xl mx-auto p-4 md:p-8">
+        <!-- Initial content will be the login screen, so no loading spinner is strictly needed -->
+    </div>
+
+    <script src="https://www.gstatic.com/firebasejs/10.7.2/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.2/firebase-firestore.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.2/firebase-auth.js"></script>
+<script>
+  const firebaseConfig = {
+    apiKey: "AIzaSyAfWeKtxeKfbwWaVjnr3H1vNa_icidH-DI",
+    authDomain: "tfnsw-bus-sim.firebaseapp.com",
+    projectId: "tfnsw-bus-sim",
+    storageBucket: "tfnsw-bus-sim.firebasestorage.app",
+    messagingSenderId: "869598423753",
+    appId: "1:869598423753:web:4f3c588d8ced66a2df3b18"
+  };
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.firestore();
+</script>
+    <script>
+        // --- GLOBAL STATE & MOCK DATA ---
+        let currentUser = null; 
+
+        // Mock users for authentication
+        const MOCK_USERS = [
+            { id: 'admin1', username: 'test', password: 'test', role: 'Admin', name: 'A. Dispatcher' },
+            { id: 'driver302', username: 'driver', password: '123', role: 'Driver', name: 'D. Driver' },
+            { id: 'driver303', username: 'driver2', password: '123', role: 'Driver', name: 'J. Smith' },
+            { id: 'driver304', username: 'driver3', password: '123', role: 'Driver', name: 'M. Chen' },
+            { id: 'driver305', username: 'driver4', password: '123', role: 'Driver', name: 'S. Lee' }
+        ];
+        
+        // Data arrays to hold in-memory data
+        let allShifts = [];
+        let allAnnouncements = [];
+        let allIncidents = []; 
+
+        /**
+         * Safely updates the URL hash.
+         */
+        function safeSetHash(newHash) {
+            try {
+                const url = window.location.pathname + window.location.search + newHash;
+                window.history.pushState(null, '', url);
+            } catch (e) {
+                console.warn("Could not set hash via pushState.", e);
+            }
+        }
+        
+        // --- LOCAL STORAGE UTILITIES ---
+
+        /**
+         * Loads data from localStorage into the global arrays.
+         */
+        function loadFromStorage() {
+            try {
+                allShifts = JSON.parse(localStorage.getItem('tfnsw_shifts') || '[]');
+                allAnnouncements = JSON.parse(localStorage.getItem('tfnsw_announcements') || '[]');
+                allIncidents = JSON.parse(localStorage.getItem('tfnsw_incidents') || '[]');
+                console.log("Data loaded from localStorage.");
+            } catch (e) {
+                console.error("Error loading data from localStorage:", e);
+                // Reset arrays if storage is corrupt
+                allShifts = [];
+                allAnnouncements = [];
+                allIncidents = [];
+            }
+        }
+
+        /**
+         * Saves all current in-memory arrays back to localStorage.
+         */
+        function saveToStorage() {
+            localStorage.setItem('tfnsw_shifts', JSON.stringify(allShifts));
+            localStorage.setItem('tfnsw_announcements', JSON.stringify(allAnnouncements));
+            localStorage.setItem('tfnsw_incidents', JSON.stringify(allIncidents));
+        }
+        
+        // --- DATA SORTING AND LOADING ---
+        
+        /**
+         * Loads data from storage and sorts all arrays for rendering.
+         */
+        function loadAndSortData() {
+            loadFromStorage();
+            
+            // Sort Shifts by start time (oldest first)
+            allShifts.sort((a, b) => new Date(a.shift_start) - new Date(b.shift_start));
+            
+            // Sort Announcements by created_at (newest first)
+            allAnnouncements.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+            
+            // Sort Incidents by reported_at (newest first)
+            allIncidents.sort((a, b) => new Date(b.reported_at) - new Date(a.reported_at));
+        }
+
+        // --- AUTHENTICATION / SESSION MANAGEMENT ---
+
+        function checkSessionAndRender() {
+            // Restore user session from localStorage if possible
+            if (!currentUser) {
+                const storedUser = localStorage.getItem('tfnsw_user');
+                if (storedUser) {
+                    currentUser = JSON.parse(storedUser);
+                }
+            }
+            
+            // Load and sort data once session is checked
+            loadAndSortData(); 
+            
+            renderPage();
+        }
+
+        window.handleLogin = (event) => {
+            event.preventDefault();
+            const form = event.target;
+            const username = form.username.value;
+            const password = form.password.value;
+            const errorElement = document.getElementById('login-error');
+            errorElement.textContent = '';
+
+            const user = MOCK_USERS.find(u => u.username === username && u.password === password);
+
+            if (user) {
+                currentUser = user;
+                localStorage.setItem('tfnsw_user', JSON.stringify(user));
+                safeSetHash(user.role === 'Admin' ? '#dispatcher' : '#operator');
+                renderPage();
+            } else {
+                errorElement.textContent = 'Invalid username or password.';
+            }
+        };
+
+        window.handleLogout = () => {
+            currentUser = null;
+            localStorage.removeItem('tfnsw_user');
+            safeSetHash('#login');
+            renderPage();
+        };
+
+        // --- DISPATCHER (ADMIN) ACTIONS - ARRAY INSERTS ---
+        
+        window.assignShift = (event) => {
+            event.preventDefault();
+
+            if (!currentUser || currentUser.role !== 'Admin') {
+                // Use a custom message box instead of alert() in production, but alert() is allowed here for brevity
+                alert('Operation failed: Only Dispatchers can assign shifts.'); 
+                return;
+            }
+
+            const form = event.target;
+            const userId = form.user_id.value;
+            const busNumber = form.bus_number.value;
+            const routeNumber = form.route_number.value;
+            
+            if (!userId || !busNumber || !routeNumber) {
+                alert('Driver, Bus, and Route are required.'); 
+                return;
+            }
+
+            const driver = MOCK_USERS.find(u => u.id === userId);
+
+            const shiftStartISO = new Date().toISOString();
+            const shiftEndISO = ''; 
+            const shiftId = Date.now().toString(36); 
+            
+            // PUSH to in-memory array
+            allShifts.push({
+                id: shiftId,
+                user_id: userId,
+                driver_name: driver ? driver.name : 'Unknown Driver',
+                bus_number: busNumber,
+                route_number: routeNumber,
+                shift_start: shiftStartISO,
+                shift_end: shiftEndISO,     
+                status: 'Scheduled',
+                assigned_by: currentUser.name,
+                created_at: new Date().toISOString()
+            });
+
+            // Persist to localStorage
+            saveToStorage(); 
+
+            form.reset();
+            alert('Shift assigned successfully!');
+            renderPage();
+        };
+
+        window.createAnnouncement = (event) => {
+            event.preventDefault();
+            
+            if (!currentUser || currentUser.role !== 'Admin') {
+                alert('Operation failed: Only Dispatchers can post announcements.');
+                return;
+            }
+
+            const form = event.target;
+            const title = form.title.value;
+            const message = form.message.value;
+            const severity = form.severity.value;
+
+            if (!title || !message || !severity) {
+                 alert('Title, message, and severity are required.');
+                 return;
+            }
+            
+            const announcementId = Date.now().toString(36);
+            
+            // PUSH to in-memory array
+            allAnnouncements.push({
+                id: announcementId,
+                title: title,
+                message: message,
+                severity: severity,
+                created_at: new Date().toISOString(),
+                dispatcher: currentUser.name
+            });
+
+            // Persist to localStorage
+            saveToStorage();
+
+            form.reset();
+            alert('Announcement created successfully!');
+            renderPage();
+        };
+        
+        // --- OPERATOR (DRIVER) ACTIONS - ARRAY UPDATES/INSERTS ---
+
+        window.clockShift = (shiftId, status) => {
+            if (!currentUser || currentUser.role !== 'Driver' || !shiftId) return;
+
+            const currentTime = new Date().toISOString();
+            
+            // FIND shift in array
+            const shiftToUpdate = allShifts.find(s => s.id === shiftId && s.user_id === currentUser.id);
+            if (!shiftToUpdate) return;
+
+            shiftToUpdate.status = status;
+            
+            if (status === 'In Progress') {
+                shiftToUpdate.clock_in = currentTime;
+            } else if (status === 'Completed') {
+                shiftToUpdate.clock_out = currentTime;
+            }
+
+            // Persist to localStorage
+            saveToStorage();
+            
+            renderPage();
+        };
+
+        window.reportIncident = (event) => {
+            event.preventDefault();
+
+            if (!currentUser || currentUser.role !== 'Driver') {
+                alert('Operation failed: Please login as a Driver.');
+                return;
+            }
+            
+            // Find the current shift context
+            const currentShift = allShifts.find(s => s.user_id === currentUser.id && (s.status === 'In Progress' || s.status === 'Scheduled'));
+
+            if (!currentShift) {
+                alert('You must have an assigned shift to report an incident.');
+                return;
+            }
+
+            const form = event.target;
+            const incidentType = form.incident_type.value;
+            const description = form.description.value;
+            const severity = form.incident_severity.value;
+
+            if (!incidentType || !description || !severity) {
+                 alert('All incident fields are required.');
+                 return;
+            }
+
+            const incidentId = Date.now().toString(36);
+            const reportedAt = new Date().toISOString();
+
+            // PUSH to in-memory array
+            allIncidents.push({
+                id: incidentId,
+                shift_id: currentShift.id,
+                bus_number: currentShift.bus_number,
+                route_number: currentShift.route_number,
+                driver_name: currentUser.name,
+                incident_type: incidentType,
+                description: description,
+                severity: severity,
+                status: 'Reported',
+                reported_at: reportedAt
+            });
+
+            // Persist to localStorage
+            saveToStorage();
+
+            form.reset();
+            alert('Incident reported successfully. Dispatch has been notified.');
+            renderPage();
+        };
+
+
+        // --- HTML TEMPLATES / ROUTING ---
+
+        const getLoginTemplate = (error) => `
+    <div class="flex items-center justify-center min-h-screen bg-tfnsw-gray">
+        <div class="card bg-white p-8 w-full max-w-md shadow-lg border border-tfnsw-blue">
+            <div class="text-center mb-8">
+                <img src="Transport_for_NSW_logo.svg.png" alt="TfNSW Logo" class="mx-auto mb-4" style="width:240px; height:auto; object-fit:contain;" />
+                <h2 class="text-3xl font-extrabold text-tfnsw-blue tracking-tight font-sans">
+                    Operations Console
+                </h2>
+                <p class="mt-2 text-base text-gray-700 font-medium">
+                    Staff Console Login
+                </p>
+            </div>
+            <form onsubmit="handleLogin(event)" class="space-y-6">
+                <div>
+                    <label for="username" class="block text-sm font-semibold text-gray-700 mb-1">Username</label>
+                    <input id="username" name="username" type="text" required class="w-full p-2 border border-gray-300 rounded-lg focus:ring-tfnsw-blue focus:border-tfnsw-blue" placeholder="Username">
+                </div>
+                <div>
+                    <label for="password" class="block text-sm font-semibold text-gray-700 mb-1">Password</label>
+                    <input id="password" name="password" type="password" required class="w-full p-2 border border-gray-300 rounded-lg focus:ring-tfnsw-blue focus:border-tfnsw-blue" placeholder="Password">
+                </div>
+                <button type="submit" class="bg-tfnsw-blue text-white font-bold py-2 px-4 rounded-lg hover:bg-info-blue transition duration-200 shadow-md w-full">
+                    Sign In
+                </button>
+            </form>
+            <p class="mt-6 text-xs text-gray-500 text-center">
+                Use mock credentials: <span class="font-semibold">admin/123</span> or <span class="font-semibold">driver/123</span>
+            </p>
+            <p id="login-error" class="mt-4 text-sm text-danger-red font-semibold text-center">${error || ''}</p>
+            <div class="mt-6 border-t pt-4 text-center text-xs text-gray-400">
+                &copy; ${new Date().getFullYear()} Transport for NSW
+            </div>
+        </div>
+    </div>
+`;
+
+        const getHeaderTemplate = (user) => `
+    <header class="bg-tfnsw-blue text-white p-4 card mb-6 flex justify-between items-center shadow-lg">
+        <div class="flex items-center gap-4">
+            <img src="Transport_for_NSW_logo.svg.png" alt="TfNSW Logo" class="h-10 w-auto" />
+            <div>
+                <h1 class="text-xl font-extrabold tracking-tight font-sans">Transport for NSW</h1>
+                <p class="text-sm text-tfnsw-yellow font-semibold">${user.role === 'Admin' ? 'Dispatcher Console' : 'Driver Console'}</p>
+                <p class="text-xs text-white/80">${user.name} (${user.username})</p>
+            </div>
+        </div>
+        <button onclick="handleLogout()" class="bg-danger-red hover:bg-red-700 text-white font-semibold py-1 px-3 text-sm rounded-full transition">
+            Logout
+        </button>
+    </header>
+`;
+
+// Dispatcher Dashboard (Admin)
+const getDispatcherDashboardTemplate = (user) => {
+    const drivers = MOCK_USERS.filter(u => u.role === 'Driver');
+
+    // Shift rows use the sorted allShifts array
+    const shiftRows = allShifts.map(shift => `
+        <tr class="border-b hover:bg-gray-50">
+            <td class="p-3 text-sm font-medium">${shift.bus_number}</td>
+            <td class="p-3 text-sm">${shift.route_number}</td>
+            <td class="p-3 text-sm">${shift.driver_name}</td>
+            <td class="p-3 text-sm">${new Date(shift.shift_start).toLocaleDateString()} ${new Date(shift.shift_start).toLocaleTimeString()}</td>
+            
+            <td class="p-3 text-sm font-semibold ${shift.clock_out ? 'text-accent-orange' : 'text-gray-400'}">
+                ${shift.clock_out ? new Date(shift.clock_out).toLocaleTimeString() : '—'}
+            </td>
+            
+            <td class="p-3 text-sm">
+                <span class="px-2 py-1 rounded-full text-xs font-semibold 
+                    ${shift.status === 'Scheduled' ? 'bg-tfnsw-yellow text-gray-800' : 
+                      shift.status === 'In Progress' ? 'bg-success-green/20 text-success-green' : 
+                      'bg-gray-400 text-gray-900'}">
+                    ${shift.status}
+                </span>
+            </td>
+            <td class="p-3 text-sm text-gray-500">${shift.id.substring(0, 5)}...</td>
+        </tr>
+    `).join('');
+
+    // Announcement rendering uses the sorted allAnnouncements array
+    const announcementCards = allAnnouncements.map(announcement => {
+        let severityColor = 'border-accent-orange'; // Normal
+        if (announcement.severity === 'Urgent') severityColor = 'border-danger-red';
+        if (announcement.severity === 'Critical') severityColor = 'border-red-800 ring-2 ring-danger-red';
+        
+        return `
+            <div class="p-4 bg-white card border-l-4 ${severityColor}">
+                <p class="text-xs text-gray-500 mb-1">${new Date(announcement.created_at).toLocaleString()} | <span class="font-bold text-red-600">${announcement.severity}</span></p>
+                <h4 class="font-bold text-lg text-tfnsw-blue">${announcement.title}</h4>
+                <p class="text-gray-700 mt-1">${announcement.message}</p>
+            </div>
+        `;
+    }).join('');
+    
+    // Incident log rendering uses the sorted allIncidents array
+    const incidentCards = allIncidents.filter(i => i.status === 'Reported').map(incident => {
+        let severityClass = 'bg-info-blue/10 border-info-blue';
+        if (incident.severity === 'High') severityClass = 'bg-danger-red/10 border-danger-red text-danger-red';
+        if (incident.severity === 'Medium') severityClass = 'bg-accent-orange/10 border-accent-orange text-accent-orange';
+
+        return `
+            <div class="p-4 card border-l-4 ${severityClass}">
+                <p class="text-xs text-gray-500 mb-1">${new Date(incident.reported_at).toLocaleTimeString()} | Bus ${incident.bus_number} (R${incident.route_number})</p>
+                <h4 class="font-bold text-lg">${incident.incident_type} - ${incident.driver_name}</h4>
+                <p class="text-gray-700 text-sm mt-1">${incident.description}</p>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold mt-2 inline-block bg-danger-red text-white">${incident.severity} Priority}</span>
+            </div>
+        `;
+    }).join('');
+
+
+    return `
+        ${getHeaderTemplate(user)}
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- LEFT COLUMN: Shift Assignment & Shift List -->
+            <div class="lg:col-span-2 space-y-8">
+                <div class="bg-white p-6 card border border-tfnsw-blue">
+                    <h2 class="text-xl font-bold text-tfnsw-blue mb-4 border-b pb-2">Assign New Shift</h2>
+                    <form onsubmit="assignShift(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label for="user_id" class="block text-sm font-medium text-gray-700">Driver</label>
+                                <select id="user_id" name="user_id" required class="input-field">
+                                    <option value="">Select Driver</option>
+                                    ${drivers.map(d => `<option value="${d.id}">${d.name} (${d.username})</option>`).join('')}
+                                </select>
+                            </div>
+                            <div>
+                                <label for="bus_number" class="block text-sm font-medium text-gray-700">Bus Number</label>
+                                <input type="text" id="bus_number" name="bus_number" required class="input-field" placeholder="BUS-XXX">
+                            </div>
+                            <div>
+                                <label for="route_number" class="block text-sm font-medium text-gray-700">Route Number</label>
+                                <input type="text" id="route_number" name="route_number" required class="input-field" placeholder="XXX">
+                            </div>
+                        </div>
+                        <button type="submit" class="bg-tfnsw-blue text-white font-bold py-2 px-4 rounded-lg hover:bg-info-blue transition duration-200 shadow-md w-full mt-4">Assign Shift</button>
+                    </form>
+                </div>
+                <div class="bg-white p-6 card border border-tfnsw-blue">
+                    <h2 class="text-xl font-bold text-tfnsw-blue mb-4 border-b pb-2">Recent Shifts</h2>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-tfnsw-gray">
+                                <tr>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Bus</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Route</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Driver</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Start Time</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Clock Out</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">ID</th>
+                                </tr>
+                            </thead>
+                            <tbody class="bg-white divide-y divide-gray-200">
+                                ${shiftRows || '<tr><td colspan="7" class="p-4 text-center text-gray-500">No shifts assigned yet.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <!-- RIGHT COLUMN: Announcements & Incidents -->
+            <div class="space-y-8">
+                <div class="bg-white p-6 card border border-tfnsw-blue">
+                    <h2 class="text-xl font-bold text-tfnsw-blue mb-4 border-b pb-2">Create Announcement</h2>
+                    <form onsubmit="createAnnouncement(event)" class="space-y-3">
+                        <div>
+                            <label for="title" class="block text-sm font-medium text-gray-700">Title</label>
+                            <input type="text" id="title" name="title" required class="input-field">
+                        </div>
+                        <div>
+                            <label for="severity" class="block text-sm font-medium text-gray-700">Severity</label>
+                            <select id="severity" name="severity" required class="input-field">
+                                <option value="Normal">Normal</option>
+                                <option value="Urgent">Urgent</option>
+                                <option value="Critical">Critical</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="message" class="block text-sm font-medium text-gray-700">Message</label>
+                            <textarea id="message" name="message" rows="3" required class="input-field"></textarea>
+                        </div>
+                        <button type="submit" class="bg-tfnsw-blue text-white font-bold py-2 px-4 rounded-lg hover:bg-info-blue transition duration-200 shadow-md w-full">Post Announcement</button>
+                    </form>
+                </div>
+                <div class="space-y-4">
+                    <h2 class="text-xl font-bold text-danger-red">LIVE Incident Log</h2>
+                    <div class="space-y-3">
+                        ${incidentCards || '<p class="p-4 bg-white card text-gray-500 border-l-4 border-info-blue">No open incidents reported.</p>'}
+                    </div>
+                </div>
+                <div class="space-y-4">
+                    <h2 class="text-xl font-bold text-tfnsw-blue mt-6">Latest Announcements</h2>
+                    <div class="space-y-3">
+                        ${announcementCards || '<p class="p-4 bg-white card text-gray-500">No recent announcements.</p>'}
+                    </div>
+                </div>
+            </div>
+        </main>
+    `;
+};
+
+// Operator Dashboard (Driver)
+const getOperatorDashboardTemplate = (user) => {
+    // Filter shifts
+    const operatorShifts = allShifts
+        .filter(s => s.user_id === user.id);
+
+    const shiftCards = operatorShifts.map(shift => {
+        let statusClass = 'bg-gray-100 border-gray-300';
+        let statusText = 'Scheduled';
+        let actionButton = `<button onclick="clockShift('${shift.id}', 'In Progress')" class="btn-primary w-full mt-3">Clock In</button>`;
+        
+        if (shift.status === 'In Progress') {
+            statusClass = 'bg-success-green/10 border-success-green';
+            statusText = 'In Progress';
+            actionButton = `<button onclick="clockShift('${shift.id}', 'Completed')" class="btn-danger w-full mt-3">Clock Out</button>`;
+        } else if (shift.status === 'Completed') {
+            statusClass = 'bg-gray-300 border-gray-500';
+            statusText = 'Completed';
+            actionButton = `<button disabled class="bg-gray-500 text-white font-bold py-2 px-4 rounded-lg w-full mt-3 opacity-70">Completed</button>`;
+        }
+
+        // Handle missing shift_end gracefully
+        const shiftEndDisplay = shift.shift_end ? new Date(shift.shift_end).toLocaleString() : 'N/A (Open End)';
+
+        return `
+            <div class="p-6 card ${statusClass} border-l-4">
+                <div class="flex justify-between items-center mb-2">
+                    <h3 class="text-2xl font-bold text-tfnsw-blue">Bus ${shift.bus_number}</h3>
+                    <span class="px-3 py-1 rounded-full text-sm font-semibold text-gray-800 ${shift.status === 'Scheduled' ? 'bg-tfnsw-yellow' : statusClass}">
+                        ${statusText}
+                    </span>
+                </div>
+                <p class="text-4xl font-extrabold text-gray-800 mb-4">${shift.route_number}</p>
+                
+                <div class="space-y-1 text-sm text-gray-600">
+                    <p><strong>Start:</strong> ${new Date(shift.shift_start).toLocaleString()}</p>
+                    <p><strong>End:</strong> ${shiftEndDisplay}</p>
+                    ${shift.clock_in ? `<p class="text-success-green"><strong>Clock In:</strong> ${new Date(shift.clock_in).toLocaleTimeString()}</p>` : ''}
+                    ${shift.clock_out ? `<p class="text-danger-red"><strong>Clock Out:</strong> ${new Date(shift.clock_out).toLocaleTimeString()}</p>` : ''}
+                </div>
+                
+                ${actionButton}
+            </div>
+        `;
+    }).join('');
+
+    // Announcement rendering
+    const announcementCards = allAnnouncements.map(announcement => {
+        let severityColor = 'border-accent-orange'; // Normal
+        if (announcement.severity === 'Urgent') severityColor = 'border-danger-red';
+        if (announcement.severity === 'Critical') severityColor = 'border-red-800 ring-2 ring-danger-red';
+
+        return `
+            <div class="p-4 bg-white card border-l-4 ${severityColor}">
+                <p class="text-xs text-gray-500 mb-1">${new Date(announcement.created_at).toLocaleString()} | <span class="font-bold text-red-600">${announcement.severity}</span></p>
+                <h4 class="font-bold text-tfnsw-blue">${announcement.title}</h4>
+                <p class="text-gray-700 text-sm mt-1">${announcement.message}</p>
+            </div>
+        `;
+    }).join('');
+
+    return `
+        ${getHeaderTemplate(user)}
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- LEFT COLUMN: Shifts -->
+            <div class="lg:col-span-2">
+                <h2 class="text-2xl font-bold text-tfnsw-blue mb-4">Your Assigned Shifts</h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    ${shiftCards || '<p class="p-6 bg-white card text-center text-gray-500 md:col-span-2">No shifts currently assigned to you. Contact Dispatch.</p>'}
+                </div>
+            </div>
+            <!-- RIGHT COLUMN: Incident Report & Announcements -->
+            <div class="space-y-8">
+                <div class="bg-white p-6 card border border-tfnsw-blue">
+                    <h2 class="text-xl font-bold text-danger-red mb-4 border-b pb-2">Report Incident / Vehicle Issue</h2>
+                    <p class="text-sm text-gray-500 mb-3">Only visible to Dispatch. Requires an assigned shift.</p>
+                    <form onsubmit="reportIncident(event)" class="space-y-3">
+                        <div>
+                            <label for="incident_type" class="block text-sm font-medium text-gray-700">Incident Type</label>
+                            <select id="incident_type" name="incident_type" required class="input-field">
+                                <option value="">Select Type</option>
+                                <option value="Vehicle Issue">Vehicle Issue (Engine/Brakes)</option>
+                                <option value="Route Delay">Route Delay (Traffic/Road Closure)</option>
+                                <option value="Passenger Incident">Passenger Incident</option>
+                                <option value="Emergency">Emergency (Immediate Assistance)</option>
+                                <option value="Other">Other</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="incident_severity" class="block text-sm font-medium text-gray-700">Priority</label>
+                            <select id="incident_severity" name="incident_severity" required class="input-field">
+                                <option value="Low">Low</option>
+                                <option value="Medium">Medium</option>
+                                <option value="High">High (Requires Immediate Response)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="description" class="block text-sm font-medium text-gray-700">Description</label>
+                            <textarea id="description" name="description" rows="3" required class="input-field" placeholder="Briefly describe the situation..."></textarea>
+                        </div>
+                        <button type="submit" class="bg-danger-red text-white font-bold py-2 px-4 rounded-lg hover:bg-red-600 transition duration-200 shadow-md w-full">Send Report to Dispatch</button>
+                    </form>
+                </div>
+                <div class="space-y-4">
+                    <h2 class="text-2xl font-bold text-tfnsw-blue mb-4">Dispatch Announcements</h2>
+                    <div class="space-y-3">
+                        ${announcementCards || '<p class="p-4 bg-white card text-gray-500">No recent announcements.</p>'}
+                    </div>
+                </div>
+            </div>
+        </main>
+    `;
+};
+        
+        // --- ROUTER AND RENDERER ---
+
+        function renderPage() {
+            // Data is re-loaded and sorted before every render
+            loadAndSortData(); 
+
+            const appElement = document.getElementById('app');
+            // Check session state against current hash
+            const hash = window.location.hash || '#login';
+
+            if (!currentUser) {
+                appElement.innerHTML = getLoginTemplate();
+                return;
+            }
+
+            // Simple Role-Based Routing
+            if (currentUser.role === 'Admin') {
+                appElement.innerHTML = getDispatcherDashboardTemplate(currentUser);
+            } else if (currentUser.role === 'Driver') {
+                appElement.innerHTML = getOperatorDashboardTemplate(currentUser);
+            } else {
+                appElement.innerHTML = getLoginTemplate("Error: Invalid role.");
+            }
+        }
+
+        // Handle navigation changes
+        window.addEventListener('hashchange', renderPage);
+
+        // Initial load: Load data from local storage and start the application
+        window.onload = () => {
+            loadFromStorage();
+            checkSessionAndRender();
+        };
+    </script>
+</body>
+</html>
+
